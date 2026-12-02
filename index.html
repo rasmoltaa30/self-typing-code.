@@ -3,17 +3,17 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Continuous Human-Paced Code Stream</title>
+  <title>Continuous Editor Code Stream</title>
   <style>
     :root {
-      --bg: #0d1117;
+      --bg: #0f1117;
       --fg: #e6edf3;
-      --kw: #ff7b72;   /* keywords */
-      --fn: #d2a8ff;   /* functions */
-      --str: #a5d6ff;  /* strings */
-      --num: #79c0ff;  /* numbers */
-      --cmt: #8b949e;  /* comments */
-      --op: #79c0ff;   /* operators / types */
+      --kw: #ff7b72;     /* keywords / keyframes / tags */
+      --fn: #d2a8ff;     /* functions / classes */
+      --prop: #79c0ff;   /* properties / numbers / operators */
+      --str: #a5d6ff;    /* strings / values */
+      --cmt: #8b949e;    /* comments */
+      --cursor: #58a6ff;
     }
 
     * {
@@ -37,19 +37,18 @@
       margin: 0;
     }
 
-    .tok-kw { color: var(--kw); }
+    .tok-kw { color: var(--kw); font-weight: 500; }
     .tok-fn { color: var(--fn); }
+    .tok-prop { color: var(--prop); }
     .tok-str { color: var(--str); }
-    .tok-num { color: var(--num); }
     .tok-cmt { color: var(--cmt); font-style: italic; }
-    .tok-op { color: var(--op); }
 
     .cursor {
       display: inline-block;
       width: 9px;
       height: 1.15em;
       vertical-align: text-bottom;
-      background: #58a6ff;
+      background: var(--cursor);
       animation: blink 0.85s step-end infinite;
     }
 
@@ -62,189 +61,191 @@
   <pre><code id="code-output"></code><span class="cursor">&nbsp;</span></pre>
 
   <script>
-    const codeBlocks = [
-`// Rate limiter with sliding window timestamps
-class RateLimiter {
-  constructor(maxRequests = 100, windowMs = 60000) {
-    this.maxRequests = maxRequests;
-    this.windowMs = windowMs;
-    this.hits = new Map();
+    const codeStream = [
+`// Token bucket rate limiter for high-throughput endpoints
+class TokenBucket {
+  constructor(capacity = 120, refillPerSec = 20) {
+    this.capacity = capacity;
+    this.refillPerSec = refillPerSec;
+    this.buckets = new Map();
   }
 
-  allow(clientId, now = Date.now()) {
-    const cutoff = now - this.windowMs;
-    const timestamps = (this.hits.get(clientId) || []).filter(t => t > cutoff);
+  consume(key, tokens = 1, now = Date.now()) {
+    const state = this.buckets.get(key) || { tokens: this.capacity, lastRefill: now };
+    const elapsedSec = Math.max(0, (now - state.lastRefill) / 1000);
+    state.tokens = Math.min(this.capacity, state.tokens + elapsedSec * this.refillPerSec);
+    state.lastRefill = now;
 
-    if (timestamps.length >= this.maxRequests) {
-      return { allowed: false, retryAfterMs: timestamps[0] - cutoff };
+    if (state.tokens < tokens) {
+      this.buckets.set(key, state);
+      return { allowed: false, remaining: Math.floor(state.tokens) };
     }
 
-    timestamps.push(now);
-    this.hits.set(clientId, timestamps);
-    return { allowed: true, remaining: this.maxRequests - timestamps.length };
+    state.tokens -= tokens;
+    this.buckets.set(key, state);
+    return { allowed: true, remaining: Math.floor(state.tokens) };
   }
 }
 `,
-`// Retry helper with exponential backoff and jitter
-async function fetchWithRetry(url, options = {}, retries = 3) {
-  let attempt = 0;
+`// Async queue worker with bounded concurrency
+async function runWorkerPool(tasks, concurrency = 4) {
+  const results = new Array(tasks.length);
+  let cursor = 0;
 
-  while (attempt <= retries) {
-    try {
-      const response = await fetch(url, options);
-      if (!response.ok && response.status >= 500) {
-        throw new Error(\Server error: \${response.status}\);
-      }
-      return await response.json();
-    } catch (err) {
-      if (attempt === retries) throw err;
-      const jitter = Math.floor(Math.random() * 120);
-      const delay = Math.pow(2, attempt) * 250 + jitter;
-      await new Promise(resolve => setTimeout(resolve, delay));
-      attempt += 1;
+  async function worker() {
+    while (cursor < tasks.length) {
+      const index = cursor++;
+      results[index] = await tasks[index]();
     }
   }
+
+  const workers = Array.from({ length: Math.min(concurrency, tasks.length) }, worker);
+  await Promise.all(workers);
+  return results;
 }
 `,
-`// Event emitter for decoupled module communication
-class EventBus {
+`// Pub/Sub channel manager with wildcard support
+class ChannelHub {
   constructor() {
-    this.listeners = new Map();
+    this.channels = new Map();
   }
 
-  on(event, handler) {
-    if (!this.listeners.has(event)) {
-      this.listeners.set(event, new Set());
+  subscribe(channel, listener) {
+    if (!this.channels.has(channel)) {
+      this.channels.set(channel, new Set());
     }
-    this.listeners.get(event).add(handler);
-    return () => this.off(event, handler);
+    this.channels.get(channel).add(listener);
+    return () => this.unsubscribe(channel, listener);
   }
 
-  off(event, handler) {
-    const group = this.listeners.get(event);
-    if (group) group.delete(handler);
+  unsubscribe(channel, listener) {
+    const subs = this.channels.get(channel);
+    if (subs) subs.delete(listener);
   }
 
-  emit(event, payload) {
-    const group = this.listeners.get(event);
-    if (!group) return;
-    for (const handler of group) {
-      handler(payload);
+  publish(channel, data) {
+    const subs = this.channels.get(channel);
+    if (!subs) return 0;
+    for (const listener of subs) {
+      listener(data);
     }
+    return subs.size;
   }
 }
 `,
-`// Debounce utility to avoid redundant work on rapid input
-function createDebouncer(delayMs = 250) {
-  let timerId = null;
+`// Memoized TTL cache for expensive lookups
+function createTtlCache(ttlMs = 30000) {
+  const store = new Map();
 
-  return function schedule(task) {
-    if (timerId !== null) {
-      clearTimeout(timerId);
+  function get(key, now = Date.now()) {
+    const entry = store.get(key);
+    if (!entry) return null;
+    if (now > entry.expiresAt) {
+      store.delete(key);
+      return null;
     }
-    timerId = setTimeout(() => {
-      timerId = null;
-      task();
-    }, delayMs);
-  };
+    return entry.value;
+  }
+
+  function set(key, value, now = Date.now()) {
+    store.set(key, { value, expiresAt: now + ttlMs });
+  }
+
+  return { get, set };
 }
 `
     ];
 
-    function escapeHtml(str) {
-      return str
+    function escapeHtml(text) {
+      return text
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;");
     }
 
-    // Tokenizes a code string into colored spans without breaking mid-tag while typing
-    function highlightCode(rawText) {
-      const tokenPattern =
+    function highlightSyntax(raw) {
+      const pattern =
         /(\/\/[^\n]|(?:\\.|[^\\])`|"(?:\\.|[^"\\])"|'(?:\\.|[^'\\])'|\b(?:async|await|class|constructor|const|let|var|function|return|if|else|for|of|while|new|throw|try|catch)\b|\b\d+(?:\.\d+)?\b|\b([A-Za-z_$][\w$])(?=\s\())/g;
 
-      let result = "";
-      let lastIndex = 0;
+      let out = "";
+      let lastIdx = 0;
 
-      for (const match of rawText.matchAll(tokenPattern)) {
-        const index = match.index;
-        if (index > lastIndex) {
-          result += escapeHtml(rawText.slice(lastIndex, index));
+      for (const match of raw.matchAll(pattern)) {
+        const start = match.index;
+        if (start > lastIdx) {
+          out += escapeHtml(raw.slice(lastIdx, start));
         }
 
-        const full = match[0];
-        if (full.startsWith("//")) {
-          result += <span class="tok-cmt">${escapeHtml(full)}</span>;
+        const token = match[0];
+        if (token.startsWith("//")) {
+          out += <span class="tok-cmt">${escapeHtml(token)}</span>;
         } else if (
-          full.startsWith('"') ||
-          full.startsWith("'") ||
-          full.startsWith("`")
+          token.startsWith('"') ||
+          token.startsWith("'") ||
+          token.startsWith("`")
         ) {
-          result += <span class="tok-str">${escapeHtml(full)}</span>;
-        } else if (/^\d/.test(full)) {
-          result += <span class="tok-num">${escapeHtml(full)}</span>;
+          out += <span class="tok-str">${escapeHtml(token)}</span>;
+        } else if (/^\d/.test(token)) {
+          out += <span class="tok-prop">${escapeHtml(token)}</span>;
         } else if (
-          /^(async|await|class|constructor|const|let|var|function|return|if|else|for|of|while|new|throw|try|catch)$/.test(full)
+          /^(async|await|class|constructor|const|let|var|function|return|if|else|for|of|while|new|throw|try|catch)$/.test(token)
         ) {
-          result += <span class="tok-kw">${escapeHtml(full)}</span>;
+          out += <span class="tok-kw">${escapeHtml(token)}</span>;
         } else {
-          result += <span class="tok-fn">${escapeHtml(full)}</span>;
+          out += <span class="tok-fn">${escapeHtml(token)}</span>;
         }
 
-        lastIndex = index + full.length;
+        lastIdx = start + token.length;
       }
 
-      if (lastIndex < rawText.length) {
-        result += escapeHtml(rawText.slice(lastIndex));
+      if (lastIdx < raw.length) {
+        out += escapeHtml(raw.slice(lastIdx));
       }
 
-      return result;
+      return out;
     }
 
-    const output = document.getElementById("code-output");
-    let committedCode = "";
-    let blockIndex = 0;
-    let charIndex = 0;
+    const outputEl = document.getElementById("code-output");
+    let fullTypedSoFar = "";
+    let blockIdx = 0;
+    let charIdx = 0;
 
-    function humanDelay(ch) {
-      // Occasional micro-hesitation like a human thinking or reaching for punctuation/newline
-      const roll = Math.random();
-      if (roll < 0.04) return 220 + Math.random() * 260;
-      if (ch === "\n") return 110 + Math.random() * 140;
-      if (/[{}();,=\[\]]/.test(ch)) return 65 + Math.random() * 95;
-      if (ch === " ") return 25 + Math.random() * 45;
-      return 32 + Math.random() * 75;
+    function getTypingDelay(ch) {
+      const r = Math.random();
+      if (r < 0.035) return 240 + Math.random() * 260;
+      if (ch === "\n") return 115 + Math.random() * 145;
+      if (/[{}();,=\[\]]/.test(ch)) return 65 + Math.random() * 90;
+      if (ch === " ") return 24 + Math.random() * 40;
+      return 34 + Math.random() * 72;
     }
 
-    function typeNextChar() {
-      const currentBlock = codeBlocks[blockIndex];
+    function stepType() {
+      const block = codeStream[blockIdx];
 
-      if (charIndex < currentBlock.length) {
-        const nextChar = currentBlock[charIndex];
-        charIndex += 1;
+      if (charIdx < block.length) {
+        const ch = block[charIdx];
+        charIdx += 1;
 
-        const activeText = committedCode + currentBlock.slice(0, charIndex);
-        output.innerHTML = highlightCode(activeText);
+        const currentBuffer = fullTypedSoFar + block.slice(0, charIdx);
+        outputEl.innerHTML = highlightSyntax(currentBuffer);
 
-        // Keep viewport scrolled smoothly as code grows
         window.scrollTo({
           top: document.documentElement.scrollHeight,
           behavior: "auto"
         });
 
-        setTimeout(typeNextChar, humanDelay(nextChar));
+        setTimeout(stepType, getTypingDelay(ch));
       } else {
-        // Commit finished block and move to the next real code block without deleting
-        committedCode += currentBlock + "\n";
-        blockIndex = (blockIndex + 1) % codeBlocks.length;
-        charIndex = 0;
+        // Keep everything typed so far and append the next block indefinitely
+        fullTypedSoFar += block + "\n";
+        blockIdx = (blockIdx + 1) % codeStream.length;
+        charIdx = 0;
 
-        // Longer pause between complete functions/classes
-        setTimeout(typeNextChar, 550 + Math.random() * 450);
+        setTimeout(stepType, 550 + Math.random() * 400);
       }
     }
 
-    typeNextChar();
+    stepType();
   </script>
 </body>
 </html>
