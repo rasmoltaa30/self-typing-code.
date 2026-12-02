@@ -2,26 +2,57 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>Infinite Self-Typing Code</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Continuous Human-Paced Code Stream</title>
   <style>
+    :root {
+      --bg: #0d1117;
+      --fg: #e6edf3;
+      --kw: #ff7b72;   /* keywords */
+      --fn: #d2a8ff;   /* functions */
+      --str: #a5d6ff;  /* strings */
+      --num: #79c0ff;  /* numbers */
+      --cmt: #8b949e;  /* comments */
+      --op: #79c0ff;   /* operators / types */
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
     body {
-      background: #0d1117;
-      color: #c9d1d9;
+      background: var(--bg);
+      color: var(--fg);
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       padding: 2rem;
       margin: 0;
+      min-height: 100vh;
     }
+
     pre {
       white-space: pre-wrap;
-      line-height: 1.5;
+      word-break: break-word;
+      line-height: 1.55;
       font-size: 15px;
+      margin: 0;
     }
+
+    .tok-kw { color: var(--kw); }
+    .tok-fn { color: var(--fn); }
+    .tok-str { color: var(--str); }
+    .tok-num { color: var(--num); }
+    .tok-cmt { color: var(--cmt); font-style: italic; }
+    .tok-op { color: var(--op); }
+
     .cursor {
       display: inline-block;
       width: 9px;
+      height: 1.15em;
+      vertical-align: text-bottom;
       background: #58a6ff;
-      animation: blink 0.8s step-end infinite;
+      animation: blink 0.85s step-end infinite;
     }
+
     @keyframes blink {
       50% { opacity: 0; }
     }
@@ -31,53 +62,189 @@
   <pre><code id="code-output"></code><span class="cursor">&nbsp;</span></pre>
 
   <script>
-    const snippets = [
-`function pulse(tick = 0) {
-  const signal = Math.sin(tick * 0.25).toFixed(3);
-  console.log(\frame=\${tick} signal=\${signal}\);
-  return pulse(tick + 1);
-}`,
-`async function streamLoop(step = 1) {
-  for await (const chunk of generateBlocks(step)) {
-    process(chunk);
+    const codeBlocks = [
+`// Rate limiter with sliding window timestamps
+class RateLimiter {
+  constructor(maxRequests = 100, windowMs = 60000) {
+    this.maxRequests = maxRequests;
+    this.windowMs = windowMs;
+    this.hits = new Map();
   }
-  return streamLoop(step + 1);
-}`
+
+  allow(clientId, now = Date.now()) {
+    const cutoff = now - this.windowMs;
+    const timestamps = (this.hits.get(clientId) || []).filter(t => t > cutoff);
+
+    if (timestamps.length >= this.maxRequests) {
+      return { allowed: false, retryAfterMs: timestamps[0] - cutoff };
+    }
+
+    timestamps.push(now);
+    this.hits.set(clientId, timestamps);
+    return { allowed: true, remaining: this.maxRequests - timestamps.length };
+  }
+}
+`,
+`// Retry helper with exponential backoff and jitter
+async function fetchWithRetry(url, options = {}, retries = 3) {
+  let attempt = 0;
+
+  while (attempt <= retries) {
+    try {
+      const response = await fetch(url, options);
+      if (!response.ok && response.status >= 500) {
+        throw new Error(\Server error: \${response.status}\);
+      }
+      return await response.json();
+    } catch (err) {
+      if (attempt === retries) throw err;
+      const jitter = Math.floor(Math.random() * 120);
+      const delay = Math.pow(2, attempt) * 250 + jitter;
+      await new Promise(resolve => setTimeout(resolve, delay));
+      attempt += 1;
+    }
+  }
+}
+`,
+`// Event emitter for decoupled module communication
+class EventBus {
+  constructor() {
+    this.listeners = new Map();
+  }
+
+  on(event, handler) {
+    if (!this.listeners.has(event)) {
+      this.listeners.set(event, new Set());
+    }
+    this.listeners.get(event).add(handler);
+    return () => this.off(event, handler);
+  }
+
+  off(event, handler) {
+    const group = this.listeners.get(event);
+    if (group) group.delete(handler);
+  }
+
+  emit(event, payload) {
+    const group = this.listeners.get(event);
+    if (!group) return;
+    for (const handler of group) {
+      handler(payload);
+    }
+  }
+}
+`,
+`// Debounce utility to avoid redundant work on rapid input
+function createDebouncer(delayMs = 250) {
+  let timerId = null;
+
+  return function schedule(task) {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+    }
+    timerId = setTimeout(() => {
+      timerId = null;
+      task();
+    }, delayMs);
+  };
+}
+`
     ];
 
+    function escapeHtml(str) {
+      return str
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+    }
+
+    // Tokenizes a code string into colored spans without breaking mid-tag while typing
+    function highlightCode(rawText) {
+      const tokenPattern =
+        /(\/\/[^\n]|(?:\\.|[^\\])`|"(?:\\.|[^"\\])"|'(?:\\.|[^'\\])'|\b(?:async|await|class|constructor|const|let|var|function|return|if|else|for|of|while|new|throw|try|catch)\b|\b\d+(?:\.\d+)?\b|\b([A-Za-z_$][\w$])(?=\s\())/g;
+
+      let result = "";
+      let lastIndex = 0;
+
+      for (const match of rawText.matchAll(tokenPattern)) {
+        const index = match.index;
+        if (index > lastIndex) {
+          result += escapeHtml(rawText.slice(lastIndex, index));
+        }
+
+        const full = match[0];
+        if (full.startsWith("//")) {
+          result += <span class="tok-cmt">${escapeHtml(full)}</span>;
+        } else if (
+          full.startsWith('"') ||
+          full.startsWith("'") ||
+          full.startsWith("`")
+        ) {
+          result += <span class="tok-str">${escapeHtml(full)}</span>;
+        } else if (/^\d/.test(full)) {
+          result += <span class="tok-num">${escapeHtml(full)}</span>;
+        } else if (
+          /^(async|await|class|constructor|const|let|var|function|return|if|else|for|of|while|new|throw|try|catch)$/.test(full)
+        ) {
+          result += <span class="tok-kw">${escapeHtml(full)}</span>;
+        } else {
+          result += <span class="tok-fn">${escapeHtml(full)}</span>;
+        }
+
+        lastIndex = index + full.length;
+      }
+
+      if (lastIndex < rawText.length) {
+        result += escapeHtml(rawText.slice(lastIndex));
+      }
+
+      return result;
+    }
+
     const output = document.getElementById("code-output");
-    let snippetIndex = 0;
+    let committedCode = "";
+    let blockIndex = 0;
     let charIndex = 0;
-    let deleting = false;
 
-    function tick() {
-      const current = snippets[snippetIndex];
+    function humanDelay(ch) {
+      // Occasional micro-hesitation like a human thinking or reaching for punctuation/newline
+      const roll = Math.random();
+      if (roll < 0.04) return 220 + Math.random() * 260;
+      if (ch === "\n") return 110 + Math.random() * 140;
+      if (/[{}();,=\[\]]/.test(ch)) return 65 + Math.random() * 95;
+      if (ch === " ") return 25 + Math.random() * 45;
+      return 32 + Math.random() * 75;
+    }
 
-      if (!deleting) {
-        charIndex++;
-        output.textContent = current.slice(0, charIndex);
+    function typeNextChar() {
+      const currentBlock = codeBlocks[blockIndex];
 
-        if (charIndex === current.length) {
-          deleting = true;
-          setTimeout(tick, 1200);
-          return;
-        }
-        setTimeout(tick, 35);
+      if (charIndex < currentBlock.length) {
+        const nextChar = currentBlock[charIndex];
+        charIndex += 1;
+
+        const activeText = committedCode + currentBlock.slice(0, charIndex);
+        output.innerHTML = highlightCode(activeText);
+
+        // Keep viewport scrolled smoothly as code grows
+        window.scrollTo({
+          top: document.documentElement.scrollHeight,
+          behavior: "auto"
+        });
+
+        setTimeout(typeNextChar, humanDelay(nextChar));
       } else {
-        charIndex--;
-        output.textContent = current.slice(0, charIndex);
+        // Commit finished block and move to the next real code block without deleting
+        committedCode += currentBlock + "\n";
+        blockIndex = (blockIndex + 1) % codeBlocks.length;
+        charIndex = 0;
 
-        if (charIndex === 0) {
-          deleting = false;
-          snippetIndex = (snippetIndex + 1) % snippets.length;
-          setTimeout(tick, 400);
-          return;
-        }
-        setTimeout(tick, 12);
+        // Longer pause between complete functions/classes
+        setTimeout(typeNextChar, 550 + Math.random() * 450);
       }
     }
 
-    tick();
+    typeNextChar();
   </script>
 </body>
 </html>
